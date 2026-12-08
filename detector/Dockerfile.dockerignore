@@ -1,0 +1,5 @@
+*
+!detector/requirements.txt
+!detector/src
+!libs/motionkit
+**/__pycache__

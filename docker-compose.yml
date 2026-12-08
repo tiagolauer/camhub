@@ -1,0 +1,121 @@
+name: camhub
+
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:latest-ffmpeg
+    profiles: ["linux"]
+    restart: unless-stopped
+    environment:
+      MTX_PATHS_CAM1SRC_SOURCE: ${CAM1_RTSP_URL:?CAM1_RTSP_URL is required}
+      MTX_PATHS_CAM1SUB_SOURCE: ${CAM1_SUB_RTSP_URL:?CAM1_SUB_RTSP_URL is required}
+      MTX_WEBRTCADDITIONALHOSTS: ${HOST_LAN_IP:?HOST_LAN_IP is required}
+    network_mode: host
+    volumes:
+      - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
+      - recordings:/recordings
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  detector:
+    build:
+      context: .
+      dockerfile: detector/Dockerfile
+    restart: unless-stopped
+    environment:
+      CAMERA_ID: cam1
+      STREAM_URL: rtsp://host.docker.internal:8554/cam1sub
+      API_URL: http://api:3000
+      SAMPLE_FPS: 3
+      MOTION_MIN_AREA: 0.003
+      MOTION_CONFIRM_SAMPLES: 2
+      COOLDOWN_SECONDS: 10
+      ZONES_FILE: /app/zones/cam1.json
+    volumes:
+      - ./config/zones:/app/zones:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      api:
+        condition: service_healthy
+      mediamtx:
+        condition: service_started
+        required: false
+
+  vision:
+    build:
+      context: .
+      dockerfile: vision/Dockerfile
+    restart: unless-stopped
+    environment:
+      API_URL: http://api:3000
+      PLAYBACK_URL: http://host.docker.internal:9996
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-5-5}
+      SCENE_CONTEXT: ${SCENE_CONTEXT:-Camera de seguranca residencial.}
+      SNAPSHOTS_DIR: /snapshots
+      ZONES_FILE: /app/zones/cam1.json
+    volumes:
+      - snapshots:/snapshots
+      - ./config/zones:/app/zones:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    environment:
+      API_INTERNAL_URL: http://api:3000
+      MEDIA_INTERNAL_URL: http://host.docker.internal:8889
+      MEDIA_API_URL: http://host.docker.internal:9997
+      PLAYBACK_INTERNAL_URL: http://host.docker.internal:9996
+      CAMERA_PATH: cam1
+      CAMERA_LABEL: ${CAMERA_LABEL:-Garagem}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-5-5}
+      SNAPSHOTS_DIR: /snapshots
+    volumes:
+      - snapshots:/snapshots:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3001:3000"
+
+volumes:
+  pgdata:
+  recordings:
+  snapshots:

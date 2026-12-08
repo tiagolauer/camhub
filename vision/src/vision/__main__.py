@@ -1,0 +1,200 @@
+import logging
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Sequence, Tuple, Union
+
+from motionkit.objects import ObjectDetector
+from motionkit.zones import Zone, load_configured_zones
+from vision.api_client import EventsApi, FrameFindings, PendingEvent, SkipReason
+from vision.config import VisionConfig, load_config
+from vision.frames import CapturedFrames, capture_event_frames, save_snapshots
+from vision.model import ModelReply, VisionModel
+from vision.result import Err, Failure, FailureKind, Ok, Result
+
+TRANSIENT_BACKOFF_SECONDS = 15.0
+
+logger = logging.getLogger("vision")
+
+
+@dataclass(frozen=True)
+class Described:
+    reply: ModelReply
+    findings: FrameFindings
+
+
+@dataclass(frozen=True)
+class Skipped:
+    reason: SkipReason
+    findings: FrameFindings
+    moving_frames: int
+
+
+Outcome = Union[Described, Skipped]
+
+
+@dataclass(frozen=True)
+class Worker:
+    config: VisionConfig
+    zones: Tuple[Zone, ...]
+    api: EventsApi
+    model: VisionModel
+    objects: ObjectDetector
+
+
+def find_in_frames(captured: CapturedFrames, objects: ObjectDetector) -> FrameFindings:
+    return FrameFindings(
+        motion_boxes=captured.boxes,
+        detections=tuple(objects.detect(image) for image in captured.images),
+    )
+
+
+def has_activity(captured: CapturedFrames, findings: FrameFindings, min_moving_frames: int) -> bool:
+    return captured.moving_frames >= min_moving_frames or any(findings.detections)
+
+
+def analyze(event: PendingEvent, worker: Worker) -> Result[Outcome, Failure]:
+    config = worker.config
+    captured = capture_event_frames(
+        config.playback_url,
+        event.camera_id,
+        event.occurred_at,
+        config.clip_seconds,
+        config.frames_per_event,
+        worker.zones,
+    )
+    if not isinstance(captured, Ok):
+        return captured
+
+    snapshot = save_snapshots(config.snapshots_dir, event.id, captured.value.jpegs)
+    if not isinstance(snapshot, Ok):
+        return snapshot
+
+    findings = find_in_frames(captured.value, worker.objects)
+    if not has_activity(captured.value, findings, config.min_moving_frames):
+        return Ok(Skipped(SkipReason.NO_MOTION, findings, captured.value.moving_frames))
+
+    reply = worker.model.describe(captured.value.jpegs)
+    if not isinstance(reply, Ok):
+        return reply
+    return Ok(Described(reply=reply.value, findings=findings))
+
+
+def record(event: PendingEvent, outcome: Outcome, api: EventsApi, started: float) -> Result[None, Failure]:
+    if isinstance(outcome, Skipped):
+        saved = api.skip(event.id, outcome.reason, outcome.findings)
+        if isinstance(saved, Ok):
+            logger.info("Event %s skipped: %s (moving frames=%d)", event.id, outcome.reason.value, outcome.moving_frames)
+        return saved
+
+    saved = api.complete(event.id, outcome.reply, outcome.findings)
+    if isinstance(saved, Ok):
+        analysis = outcome.reply.analysis
+        logger.info(
+            "Event %s analyzed by %s in %.1fs (people=%d vehicles=%d objects=%s risk=%s relevant=%s): %s",
+            event.id,
+            outcome.reply.model,
+            time.monotonic() - started,
+            len(analysis.persons),
+            len(analysis.vehicles),
+            sorted({detection.label for frame in outcome.findings.detections for detection in frame}),
+            analysis.risk_level,
+            analysis.relevant,
+            analysis.description,
+        )
+    return saved
+
+
+def handle(event: PendingEvent, worker: Worker) -> bool:
+    started = time.monotonic()
+    outcome = analyze(event, worker)
+    if not isinstance(outcome, Ok):
+        return handle_failure(event, worker.api, outcome.error)
+
+    saved = record(event, outcome.value, worker.api, started)
+    if isinstance(saved, Err):
+        return handle_failure(event, worker.api, saved.error)
+    return True
+
+
+def handle_failure(event: PendingEvent, api: EventsApi, failure: Failure) -> bool:
+    if failure.kind is FailureKind.TRANSIENT:
+        logger.warning("Transient failure on %s, backing off: %s", event.id, failure.message)
+        return False
+
+    logger.error("Permanent failure on %s: %s", event.id, failure.message)
+    recorded = api.fail(event.id, failure.message)
+    if isinstance(recorded, Err):
+        logger.warning("Failed to record failure for %s: %s", event.id, recorded.error.message)
+        return False
+    return True
+
+
+def is_settled(event: PendingEvent, settle_seconds: float) -> bool:
+    age = (datetime.now(timezone.utc) - event.occurred_at).total_seconds()
+    return age >= settle_seconds
+
+
+def process_batch(worker: Worker) -> bool:
+    pending = worker.api.list_pending()
+    if isinstance(pending, Err):
+        logger.warning(pending.error.message)
+        return False
+
+    for event in pending.value:
+        if not is_settled(event, worker.config.settle_seconds):
+            return True
+        if not handle(event, worker):
+            return False
+    return True
+
+
+def run(config: VisionConfig, zones: Sequence[Zone]) -> None:
+    worker = Worker(
+        config=config,
+        zones=tuple(zones),
+        api=EventsApi(config.api_url),
+        model=VisionModel(
+            config.anthropic_api_key,
+            config.anthropic_model,
+            config.scene_context,
+            config.clip_seconds,
+            config.model_timeout_seconds,
+        ),
+        objects=ObjectDetector(config.object_model, config.object_input_size, config.object_min_score),
+    )
+    logger.info(
+        "Vision worker started (model=%s, zones=%d, min moving frames=%d)",
+        worker.model.label,
+        len(worker.zones),
+        config.min_moving_frames,
+    )
+    try:
+        while True:
+            time.sleep(config.poll_seconds if process_batch(worker) else TRANSIENT_BACKOFF_SECONDS)
+    finally:
+        worker.api.close()
+        worker.model.close()
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
+    config = load_config()
+    if isinstance(config, Err):
+        logger.error(config.error)
+        return 1
+
+    zones = load_configured_zones(config.value.zones_file)
+    if isinstance(zones, Err):
+        logger.error(zones.error)
+        return 1
+
+    config.value.snapshots_dir.mkdir(parents=True, exist_ok=True)
+    run(config.value, zones.value)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

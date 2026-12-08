@@ -1,0 +1,12 @@
+node_modules/
+.next/
+*.tsbuildinfo
+dist/
+__pycache__/
+*.pyc
+.venv/
+.env
+/recordings/
+/bin/
+/logs/
+/models/

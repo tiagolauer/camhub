@@ -1,0 +1,58 @@
+logLevel: info
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+      - action: playback
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1", "172.16.0.0/12"]
+    permissions:
+      - action: api
+      - action: metrics
+  - user: any
+    pass:
+    ips: ["127.0.0.1", "::1"]
+    permissions:
+      - action: publish
+
+api: yes
+apiAddress: :9997
+
+rtsp: yes
+rtspAddress: :8554
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+
+playback: yes
+playbackAddress: :9996
+
+hls: no
+rtmp: no
+srt: no
+moq: no
+
+pathDefaults:
+  recordPath: /recordings/%path/%Y-%m-%d_%H-%M-%S-%f
+  recordFormat: fmp4
+  recordSegmentDuration: 10m
+  recordDeleteAfter: 168h
+
+paths:
+  cam1src:
+    source: rtsp://unset
+    sourceOnDemand: no
+    record: no
+  cam1:
+    record: yes
+    runOnInit: ffmpeg -hide_banner -loglevel error -fflags +genpts+nobuffer -use_wallclock_as_timestamps 1 -rtsp_transport tcp -i rtsp://localhost:$RTSP_PORT/cam1src -map 0:v -c copy -f rtsp rtsp://localhost:$RTSP_PORT/$MTX_PATH
+    runOnInitRestart: yes
+  cam1sub:
+    source: rtsp://unset
+    sourceOnDemand: yes

@@ -1,0 +1,5 @@
+*
+!vision/requirements.txt
+!vision/src
+!libs/motionkit
+**/__pycache__

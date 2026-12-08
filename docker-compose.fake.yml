@@ -1,0 +1,12 @@
+services:
+  fakecam:
+    image: bluenviron/mediamtx:latest-ffmpeg
+    restart: unless-stopped
+    environment:
+      MTX_PATHS_CAM_RUNONINIT: >-
+        ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=15
+        -c:v libx264 -preset ultrafast -tune zerolatency -g 30
+        -f rtsp rtsp://localhost:8554/cam
+      MTX_PATHS_CAM_RUNONINITRESTART: "yes"
+    ports:
+      - "18554:8554"
