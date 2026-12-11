@@ -3,15 +3,15 @@ import sys
 import time
 from typing import Sequence
 
+import cv2
 import numpy as np
 
 from detector.config import DetectorConfig, load_config
 from detector.events import EventPublisher
 from detector.live import LiveMotionPublisher
 from detector.motion import MotionDetector, MotionSample
-from detector.presence import PresenceTracker
+from detector.objects_sampler import ObjectSampler
 from detector.stream import sampled_frames
-from motionkit.motion import Box
 from motionkit.objects import Detection, ObjectDetector
 from motionkit.result import Err
 from motionkit.zones import Zone, load_configured_zones
@@ -19,14 +19,16 @@ from motionkit.zones import Zone, load_configured_zones
 logger = logging.getLogger("detector")
 
 
+def has_motion(sample: MotionSample, min_area: float) -> bool:
+    return not sample.scene_change and sample.score >= min_area and len(sample.boxes) > 0
+
+
 class MotionConfirmation:
-    def __init__(self, min_area: float, required_samples: int) -> None:
-        self._min_area = min_area
+    def __init__(self, required_samples: int) -> None:
         self._required = required_samples
         self._streak = 0
 
-    def observe(self, sample: MotionSample) -> bool:
-        moving = not sample.scene_change and sample.score >= self._min_area and len(sample.boxes) > 0
+    def observe(self, moving: bool) -> bool:
         self._streak = self._streak + 1 if moving else 0
         return self._streak >= self._required
 
@@ -35,9 +37,12 @@ class Pipeline:
     def __init__(self, config: DetectorConfig, zones: Sequence[Zone]) -> None:
         self._config = config
         self._motion = MotionDetector(zones)
-        self._confirmation = MotionConfirmation(config.motion_min_area, config.motion_confirm_samples)
-        self._objects = ObjectDetector(config.object_model, config.object_input_size, config.object_min_score)
-        self._presence = PresenceTracker()
+        self._confirmation = MotionConfirmation(config.motion_confirm_samples)
+        self._objects = ObjectSampler(
+            ObjectDetector(config.object_model, config.object_input_size, config.object_min_score),
+            config.object_active_seconds,
+            config.object_idle_interval_seconds,
+        )
         self._events = EventPublisher(config.api_url, config.camera_id)
         self._live = LiveMotionPublisher(config.api_url, config.camera_id)
         self._last_event_at = 0.0
@@ -47,30 +52,26 @@ class Pipeline:
         if sample.scene_change:
             logger.info("Global scene change ignored; background model reset")
 
-        objects = self._presence.observe(self._objects.detect(frame))
-        moving = self._confirmation.observe(sample)
-        self._publish_live(sample.boxes if moving else (), objects)
-        if moving:
-            self._publish_event(sample, objects)
-
-    def _publish_live(self, boxes: Sequence[Box], objects: Sequence[Detection]) -> None:
-        published = self._live.update(boxes, objects)
-        if isinstance(published, Err):
-            logger.warning(published.error)
-
-    def _publish_event(self, sample: MotionSample, objects: Sequence[Detection]) -> None:
         now = time.monotonic()
+        motion_seen = has_motion(sample, self._config.motion_min_area)
+        objects = self._objects.observe(frame, motion_seen, now)
+        confirmed = self._confirmation.observe(motion_seen)
+        self._live.update(sample.boxes if confirmed else (), objects)
+        if confirmed:
+            self._publish_event(sample, objects, now)
+
+    def _publish_event(self, sample: MotionSample, objects: Sequence[Detection], now: float) -> None:
         if now - self._last_event_at < self._config.cooldown_seconds:
             return
 
-        published = self._events.publish_motion(sample.score)
-        if isinstance(published, Err):
-            logger.error(published.error)
+        queued = self._events.publish_motion(sample.score)
+        if isinstance(queued, Err):
+            logger.error(queued.error)
             return
 
         self._last_event_at = now
         logger.info(
-            "Motion event published (area=%.4f, boxes=%d, objects=%s)",
+            "Motion event queued (area=%.4f, boxes=%d, objects=%s)",
             sample.score,
             len(sample.boxes),
             [f"{item.label}:{item.score:.2f}" for item in objects],
@@ -103,11 +104,13 @@ def main() -> int:
         logger.error(zones.error)
         return 1
 
+    cv2.setNumThreads(config.value.opencv_threads)
     logger.info(
-        "Loaded %d exclusion zone(s); min area %.4f confirmed over %d samples",
+        "Loaded %d exclusion zone(s); min area %.4f confirmed over %d samples; %d OpenCV thread(s)",
         len(zones.value),
         config.value.motion_min_area,
         config.value.motion_confirm_samples,
+        config.value.opencv_threads,
     )
     run(config.value, zones.value)
     return 0

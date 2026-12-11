@@ -18,6 +18,12 @@ DEFAULT_MIN_MOVING_FRAMES = 3
 DEFAULT_OBJECT_MODEL = "/app/models/yolox_tiny.onnx"
 DEFAULT_OBJECT_INPUT_SIZE = 416
 DEFAULT_OBJECT_MIN_SCORE = 0.35
+DEFAULT_WORKERS = 2
+MAX_WORKERS = 4
+DEFAULT_OPENCV_THREADS = 2
+MAX_OPENCV_THREADS = 16
+DEFAULT_SNAPSHOT_RETENTION_DAYS = 30.0
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,10 @@ class VisionConfig:
     object_model: Path
     object_input_size: int
     object_min_score: float
+    workers: int
+    opencv_threads: int
+    snapshot_retention_days: float
+    anthropic_effort: Optional[str]
 
 
 def _read_positive_float(env: Mapping[str, str], key: str, default: float) -> Result[float, str]:
@@ -53,13 +63,22 @@ def _read_positive_float(env: Mapping[str, str], key: str, default: float) -> Re
     return Ok(value)
 
 
-def _read_frames_per_event(env: Mapping[str, str]) -> Result[int, str]:
-    raw = env.get("FRAMES_PER_EVENT")
+def _read_bounded_int(env: Mapping[str, str], key: str, default: int, maximum: int) -> Result[int, str]:
+    raw = env.get(key)
     if not raw:
-        return Ok(DEFAULT_FRAMES_PER_EVENT)
-    if not raw.isdigit() or not 1 <= int(raw) <= MAX_FRAMES_PER_EVENT:
-        return Err(f"FRAMES_PER_EVENT must be an integer between 1 and {MAX_FRAMES_PER_EVENT}, got '{raw}'")
+        return Ok(default)
+    if not raw.isdigit() or not 1 <= int(raw) <= maximum:
+        return Err(f"{key} must be an integer between 1 and {maximum}, got '{raw}'")
     return Ok(int(raw))
+
+
+def _read_effort(env: Mapping[str, str]) -> Result[Optional[str], str]:
+    raw = env.get("ANTHROPIC_EFFORT")
+    if not raw:
+        return Ok(None)
+    if raw not in EFFORT_LEVELS:
+        return Err(f"ANTHROPIC_EFFORT must be one of {', '.join(EFFORT_LEVELS)}, got '{raw}'")
+    return Ok(raw)
 
 
 def load_config(env: Mapping[str, str] = os.environ) -> Result[VisionConfig, str]:
@@ -76,15 +95,27 @@ def load_config(env: Mapping[str, str] = os.environ) -> Result[VisionConfig, str
         ("MIN_MOVING_FRAMES", DEFAULT_MIN_MOVING_FRAMES),
         ("OBJECT_INPUT_SIZE", DEFAULT_OBJECT_INPUT_SIZE),
         ("OBJECT_MIN_SCORE", DEFAULT_OBJECT_MIN_SCORE),
+        ("SNAPSHOT_RETENTION_DAYS", DEFAULT_SNAPSHOT_RETENTION_DAYS),
     ):
         parsed = _read_positive_float(env, key, default)
         if isinstance(parsed, Err):
             return parsed
         numbers[key] = parsed.value
 
-    frames_per_event = _read_frames_per_event(env)
-    if isinstance(frames_per_event, Err):
-        return frames_per_event
+    integers = {}
+    for key, default, maximum in (
+        ("FRAMES_PER_EVENT", DEFAULT_FRAMES_PER_EVENT, MAX_FRAMES_PER_EVENT),
+        ("VISION_WORKERS", DEFAULT_WORKERS, MAX_WORKERS),
+        ("OPENCV_THREADS", DEFAULT_OPENCV_THREADS, MAX_OPENCV_THREADS),
+    ):
+        parsed_int = _read_bounded_int(env, key, default, maximum)
+        if isinstance(parsed_int, Err):
+            return parsed_int
+        integers[key] = parsed_int.value
+
+    effort = _read_effort(env)
+    if isinstance(effort, Err):
+        return effort
 
     object_model = Path(env.get("OBJECT_MODEL") or DEFAULT_OBJECT_MODEL)
     if not object_model.is_file():
@@ -103,10 +134,14 @@ def load_config(env: Mapping[str, str] = os.environ) -> Result[VisionConfig, str
             settle_seconds=numbers["SETTLE_SECONDS"],
             clip_seconds=numbers["CLIP_SECONDS"],
             model_timeout_seconds=numbers["MODEL_TIMEOUT_SECONDS"],
-            frames_per_event=frames_per_event.value,
+            frames_per_event=integers["FRAMES_PER_EVENT"],
             min_moving_frames=int(numbers["MIN_MOVING_FRAMES"]),
             object_model=object_model,
             object_input_size=int(numbers["OBJECT_INPUT_SIZE"]),
             object_min_score=numbers["OBJECT_MIN_SCORE"],
+            workers=integers["VISION_WORKERS"],
+            opencv_threads=integers["OPENCV_THREADS"],
+            snapshot_retention_days=numbers["SNAPSHOT_RETENTION_DAYS"],
+            anthropic_effort=effort.value,
         )
     )

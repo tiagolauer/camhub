@@ -1,18 +1,20 @@
 import { AiNow } from "@/components/ai-now";
 import { AppHeader } from "@/components/app-header";
-import { AutoRefresh } from "@/components/auto-refresh";
 import { EventFeed } from "@/components/event-feed";
 import { HealthTiles } from "@/components/health-tiles";
 import { LivePlayer } from "@/components/live-player";
 import { MotionTimeline } from "@/components/motion-timeline";
+import { RefreshOnChange } from "@/components/refresh-on-change";
 import { readEnv } from "@/lib/env";
-import { aiSourceOf, fetchEvents, isAnalyzed } from "@/lib/events";
+import { aiSourceOf, fetchChangeToken, fetchEventSummaries, fetchEvents, isAnalyzed } from "@/lib/events";
 import { startOfToday } from "@/lib/format";
 import { fetchCameraStatus } from "@/lib/media-status";
+import { composePageToken } from "@/lib/page-token";
 
 export const dynamic = "force-dynamic";
 
-const EVENTS_REFRESH_MS = 10_000;
+const CHANGE_POLL_MS = 10_000;
+const MAX_PAGE_AGE_MS = 60_000;
 const FEED_LIMIT = 20;
 const TODAY_LIMIT = 200;
 
@@ -20,11 +22,13 @@ const HomePage = async () => {
   const cameraPath = readEnv("CAMERA_PATH");
   const apiUrl = readEnv("API_INTERNAL_URL");
   const now = new Date();
+  const todayStart = startOfToday(now);
 
-  const [feed, today, camera] = await Promise.all([
+  const [feed, today, camera, eventsToken] = await Promise.all([
     fetchEvents(apiUrl, { cameraId: cameraPath, limit: FEED_LIMIT }),
-    fetchEvents(apiUrl, { cameraId: cameraPath, limit: TODAY_LIMIT, since: startOfToday(now) }),
+    fetchEventSummaries(apiUrl, { cameraId: cameraPath, limit: TODAY_LIMIT, since: todayStart }),
     fetchCameraStatus(readEnv("MEDIA_API_URL"), cameraPath),
+    fetchChangeToken(apiUrl, cameraPath, todayStart),
   ]);
 
   const feedEvents = feed.ok ? feed.value : [];
@@ -33,7 +37,13 @@ const HomePage = async () => {
 
   return (
     <>
-      <AutoRefresh intervalMs={EVENTS_REFRESH_MS} />
+      <RefreshOnChange
+        url="/changes"
+        token={composePageToken(eventsToken.ok ? eventsToken.value : "", camera)}
+        renderedAt={now.getTime()}
+        pollMs={CHANGE_POLL_MS}
+        maxAgeMs={MAX_PAGE_AGE_MS}
+      />
       <AppHeader active="live" camera={camera} ai={aiSourceOf(latestAnalyzed, readEnv("ANTHROPIC_MODEL"))} />
       <main className="layout">
         <section className="main-col" aria-label="Câmera ao vivo">

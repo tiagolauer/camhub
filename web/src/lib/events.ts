@@ -93,6 +93,12 @@ export type CameraEvent = {
   readonly details: AnalysisDetails | null;
 };
 
+export type EventSummary = Pick<CameraEvent, "id" | "occurredAt" | "analysisStatus" | "relevant" | "skipReason">;
+
+type ChangeToken = {
+  readonly token: string;
+};
+
 export type FetchError = {
   readonly status: number | null;
   readonly message: string;
@@ -125,14 +131,35 @@ export const fetchEvents = (apiUrl: string, options: ListOptions): Promise<Resul
   return fetchJson<CameraEvent[]>(`${apiUrl}/events?${query.toString()}`);
 };
 
+export const fetchEventSummaries = (
+  apiUrl: string,
+  options: ListOptions,
+): Promise<Result<EventSummary[], FetchError>> => {
+  const query = new URLSearchParams({ cameraId: options.cameraId, limit: String(options.limit) });
+  if (options.since) {
+    query.set("since", options.since.toISOString());
+  }
+  return fetchJson<EventSummary[]>(`${apiUrl}/events/summary?${query.toString()}`);
+};
+
+export const fetchChangeToken = async (
+  apiUrl: string,
+  cameraId: string,
+  since: Date,
+): Promise<Result<string, FetchError>> => {
+  const query = new URLSearchParams({ cameraId, since: since.toISOString() });
+  const result = await fetchJson<ChangeToken>(`${apiUrl}/events/changes?${query.toString()}`);
+  return result.ok ? ok(result.value.token) : result;
+};
+
 export const fetchEvent = (apiUrl: string, id: string): Promise<Result<CameraEvent, FetchError>> =>
   fetchJson<CameraEvent>(`${apiUrl}/events/${encodeURIComponent(id)}`);
 
-export const isRelevant = (event: CameraEvent): boolean => event.relevant === true;
+export const isRelevant = (event: Pick<CameraEvent, "relevant">): boolean => event.relevant === true;
 
-export const isAnalyzed = (event: CameraEvent): boolean => event.analysisStatus === "done";
+export const isAnalyzed = (event: Pick<CameraEvent, "analysisStatus">): boolean => event.analysisStatus === "done";
 
-export const isIgnored = (event: CameraEvent): boolean => event.skipReason !== null;
+export const isIgnored = (event: Pick<CameraEvent, "skipReason">): boolean => event.skipReason !== null;
 
 export const hasSnapshots = (event: CameraEvent): boolean => isAnalyzed(event) || isIgnored(event);
 

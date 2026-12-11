@@ -23,7 +23,7 @@ This is a personal project that works on one camera in one house. Before you rel
 | `api` | Node/TS (Fastify + Drizzle). The only component that writes to the database | 3000, bound to `127.0.0.1` |
 | `detector` | Python/OpenCV. Motion detection on the substream and live boxes | internal |
 | `vision` | Python. Describes each event through the Claude API and marks the boxes on the frames | internal |
-| `web` | Next.js. Live WHEP player with boxes, event feed and event detail page | 3001 |
+| `web` | Next.js. Live WHEP player with boxes, event feed and event detail page. The home page checks `/changes` every 10 s and only reloads when an event or the camera status changed | 3001 |
 
 Video never goes through the API: the browser talks WebRTC straight to MediaMTX.
 
@@ -98,8 +98,15 @@ Changed `api/src/db/schema.ts`? Run `npm run db:generate` in `api/`. Migrations 
 | `COOLDOWN_SECONDS` | 10 | Minimum interval between events |
 | `ZONES_FILE` | none | JSON with the camera's exclusion zones |
 | `OBJECT_MIN_SCORE` | 0.35 | Minimum YOLOX confidence to label an object |
+| `OBJECT_ACTIVE_SECONDS` | 3 | YOLOX runs on every sample while there was motion in this window |
+| `OBJECT_IDLE_INTERVAL_SECONDS` | 2 | With no motion, YOLOX runs once per interval so a still person stays labelled |
+| `OPENCV_THREADS` | 2 | Threads OpenCV may use. YOLOX-tiny takes about 86 ms per frame with 2 threads and 59 ms with 4 |
 
 The detector runs background subtraction (MOG2) on the substream, cleans the mask with a morphological opening and drops lighting changes (see below). The event score is the area of the largest blob.
+
+Sending events and live boxes runs on background threads, so a slow API never holds up the capture loop. Events go through a queue of 20 and are retried up to 3 times on a network error or a 5xx; live boxes only send the latest state, and only when it changed.
+
+With a still scene YOLOX runs about 15 times in 30 s instead of 90, which is where most of the detector's CPU went.
 
 ### What fires for no reason on this camera
 
@@ -128,7 +135,7 @@ For each motion event, `vision`:
 
 1. waits `SETTLE_SECONDS` (4 s) so the segment is on disk;
 2. fetches 2.5 s around the event from MediaMTX playback, at 1080p, and extracts `FRAMES_PER_EVENT` evenly spaced frames (counting decodable frames only: the clip starts at the previous keyframe);
-3. saves the middle frame under `snapshots` and sends the sequence to the model, asking for JSON with people, vehicles, a description and `relevant`;
+3. saves the frames under `snapshots`, plus a 480 px thumbnail of the middle frame used by the feed, and sends the sequence to the model, asking for JSON with people, vehicles, a description and `relevant`;
 4. stores the analysis on the event through the API.
 
 | Variable | Default | Effect |
@@ -137,7 +144,12 @@ For each motion event, `vision`:
 | `ANTHROPIC_MODEL` | `claude-haiku-5-5` | Model that describes the events |
 | `SCENE_CONTEXT` | generic | Where the camera is. It goes into the prompt and changes what counts as `relevant` |
 | `FRAMES_PER_EVENT` | 3 | Frames sent per event (1 to 8). More frames give a better sense of action and take longer |
+| `VISION_WORKERS` | 2 | Events analysed at the same time (1 to 4). A burst of events no longer waits in line |
+| `OPENCV_THREADS` | 2 | Threads OpenCV may use per process |
+| `SNAPSHOT_RETENTION_DAYS` | 30 | Snapshots older than this are deleted once an hour. The events stay in the database |
 | `CAMERA_LABEL` | `Garagem` | Name shown for the camera in the web UI |
+
+Each analysed event is logged with the delay since it happened and the input and output tokens, which is what to watch for cost and latency.
 
 Transient failures (model unavailable, timeout, playback unavailable) **do not count as an attempt**: the event stays pending and the service waits 15 s. Permanent failures (no recording for that time, invalid response) do count; on the third one the event becomes `failed`. An invalid key, no credit and rate limits (401, 402, 403, 408, 429) are also treated as transient: no event is lost, they are described once the API accepts calls again.
 
@@ -162,6 +174,7 @@ The prompt and the schema are in `vision/src/vision/prompt.py`.
 | `ANTHROPIC_API_KEY` | required | Without it `vision` exits with an error in the log and the rest of the stack keeps working |
 | `ANTHROPIC_MODEL` | `claude-haiku-5-5` | `claude-sonnet-5-5` costs 20 times more per token |
 | `MODEL_TIMEOUT_SECONDS` | 120 | Maximum time for one call |
+| `ANTHROPIC_EFFORT` | empty | Optional `low`, `medium`, `high`, `xhigh` or `max`. Empty keeps the model's default |
 
 Camera frames leave the local network on every analysed event, and each analysis is billed per token. The gate below is what keeps the cost down: a skipped event never calls the API.
 
@@ -182,7 +195,7 @@ Two layers, drawn in SVG over the video and the frames:
 
 The shared logic (zones, masks, boxes, lighting, YOLOX) lives in `libs/motionkit`, used by both `detector` and `vision`. That is why both build with the repository root as context.
 
-- **Live:** once motion is confirmed, the detector runs YOLOX on the frame and sends `POST /cameras/:id/motion` with boxes and objects. The API keeps the latest state in memory and serves SSE at `/cameras/:id/motion/stream`, which the web app relays at `/live/:camera/motion`.
+- **Live:** while there is motion, the detector runs YOLOX on each sample (and every `OBJECT_IDLE_INTERVAL_SECONDS` otherwise) and sends `POST /cameras/:id/motion` with boxes and objects. The API keeps the latest state in memory and serves SSE at `/cameras/:id/motion/stream`, which the web app relays at `/live/:camera/motion`.
 - **Events:** boxes and per-frame detections are stored in `motion_boxes` and `detections`.
 - **Lighting changes:** for each box, the texture is compared with the background (normalised correlation). Light changes brightness and keeps the pattern of the scene; an object replaces the texture. It is light if `correlation ≥ 0.85 − box area`. Measured: light between 0.67 and 0.96; person between −0.19 and 0.57; animal between 0.56 and 0.84.
 - **Size filters:** a box smaller than 0.2% or larger than 50% of the image is dropped.

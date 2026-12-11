@@ -74,9 +74,19 @@ class SceneAnalysis:
 
 
 @dataclass(frozen=True)
+class TokenUsage:
+    input_tokens: int
+    output_tokens: int
+
+
+NO_USAGE = TokenUsage(input_tokens=0, output_tokens=0)
+
+
+@dataclass(frozen=True)
 class ModelReply:
     analysis: SceneAnalysis
     model: str
+    usage: TokenUsage
 
 
 def _image_block(jpeg: bytes) -> Mapping[str, object]:
@@ -90,9 +100,22 @@ def _image_block(jpeg: bytes) -> Mapping[str, object]:
     }
 
 
+def _output_config(effort: Optional[str]) -> Mapping[str, object]:
+    output_format = {"type": "json_schema", "schema": OUTPUT_SCHEMA}
+    if effort is None:
+        return {"format": output_format}
+    return {"format": output_format, "effort": effort}
+
+
 class VisionModel:
     def __init__(
-        self, api_key: str, model: str, scene_context: str, clip_seconds: float, timeout_seconds: float
+        self,
+        api_key: str,
+        model: str,
+        scene_context: str,
+        clip_seconds: float,
+        timeout_seconds: float,
+        effort: Optional[str],
     ) -> None:
         self._client = httpx.Client(
             base_url=API_BASE_URL,
@@ -102,6 +125,7 @@ class VisionModel:
         self._model = model
         self._scene_context = scene_context
         self._clip_seconds = clip_seconds
+        self._output_config = _output_config(effort)
 
     @property
     def label(self) -> str:
@@ -120,7 +144,7 @@ class VisionModel:
                     "content": [*(_image_block(jpeg) for jpeg in frames), {"type": "text", "text": USER_PROMPT}],
                 }
             ],
-            "output_config": {"format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+            "output_config": self._output_config,
         }
         try:
             response = self._client.post(MESSAGES_PATH, json=payload)
@@ -220,6 +244,17 @@ def _parse_analysis(text: str) -> Result[SceneAnalysis, Failure]:
     return Ok(analysis)
 
 
+def _usage(body: Mapping[str, object]) -> TokenUsage:
+    usage = body.get("usage")
+    if not isinstance(usage, dict):
+        return NO_USAGE
+    input_tokens = usage.get("input_tokens")
+    output_tokens = usage.get("output_tokens")
+    if not isinstance(input_tokens, int) or not isinstance(output_tokens, int):
+        return NO_USAGE
+    return TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+
+
 def _parse_reply(response: httpx.Response, model: str) -> Result[ModelReply, Failure]:
     try:
         body = response.json()
@@ -234,4 +269,4 @@ def _parse_reply(response: httpx.Response, model: str) -> Result[ModelReply, Fai
     analysis = _parse_analysis(text.value)
     if not isinstance(analysis, Ok):
         return analysis
-    return Ok(ModelReply(analysis=analysis.value, model=model))
+    return Ok(ModelReply(analysis=analysis.value, model=model, usage=_usage(body)))

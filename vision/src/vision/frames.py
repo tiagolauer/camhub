@@ -16,6 +16,8 @@ from vision.result import Err, Failure, Ok, Result, permanent, transient
 LEAD_SECONDS = 1.0
 RECORDING_GRACE_SECONDS = 60.0
 JPEG_QUALITY = 85
+THUMBNAIL_WIDTH = 480
+THUMBNAIL_JPEG_QUALITY = 80
 HTTP_NOT_FOUND = 404
 PLAYBACK_TIMEOUT_SECONDS = 20.0
 MIN_BACKGROUND_FRAMES = 5
@@ -27,6 +29,7 @@ FrameBoxes = Tuple[Box, ...]
 class CapturedFrames:
     images: Tuple[np.ndarray, ...]
     jpegs: Tuple[bytes, ...]
+    thumbnail: bytes
     boxes: Tuple[FrameBoxes, ...]
     moving_frames: int
 
@@ -125,9 +128,17 @@ def _select_indices(motion: Sequence[FrameBoxes], count: int) -> List[int]:
     return [pool[position] for position in _centered_indices(len(pool), count)]
 
 
-def _encode_jpeg(frame: np.ndarray) -> Optional[bytes]:
-    encoded, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+def _encode_jpeg(frame: np.ndarray, quality: int) -> Optional[bytes]:
+    encoded, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
     return buffer.tobytes() if encoded else None
+
+
+def _thumbnail(frame: np.ndarray) -> Optional[bytes]:
+    height, width = frame.shape[:2]
+    if width <= THUMBNAIL_WIDTH:
+        return _encode_jpeg(frame, THUMBNAIL_JPEG_QUALITY)
+    size = (THUMBNAIL_WIDTH, round(height * THUMBNAIL_WIDTH / width))
+    return _encode_jpeg(cv2.resize(frame, size, interpolation=cv2.INTER_AREA), THUMBNAIL_JPEG_QUALITY)
 
 
 def _missing_video(recording_may_be_pending: bool) -> Err[Failure]:
@@ -152,15 +163,17 @@ def _sample_frames(
     if len(frames) != len(indices):
         return permanent(f"Decoded {len(frames)} of {len(indices)} frames from the recorded clip")
 
-    jpegs = [_encode_jpeg(frame) for frame in frames]
+    jpegs = [_encode_jpeg(frame, JPEG_QUALITY) for frame in frames]
     encoded = tuple(jpeg for jpeg in jpegs if jpeg is not None)
-    if len(encoded) != len(jpegs):
+    thumbnail = _thumbnail(frames[len(frames) // 2])
+    if len(encoded) != len(jpegs) or thumbnail is None:
         return permanent("Failed to encode frames as JPEG")
 
     return Ok(
         CapturedFrames(
             images=tuple(frames),
             jpegs=encoded,
+            thumbnail=thumbnail,
             boxes=tuple(motion[index] for index in indices),
             moving_frames=sum(1 for boxes in motion if boxes),
         )
@@ -180,10 +193,10 @@ def capture_event_frames(
     return _sample_frames(clip.value, count, zones, recording_may_be_pending)
 
 
-def save_snapshots(snapshots_dir: Path, event_id: str, frames: Sequence[bytes]) -> Result[Path, Failure]:
+def save_snapshots(snapshots_dir: Path, event_id: str, captured: CapturedFrames) -> Result[Path, Failure]:
     cover = snapshots_dir / f"{event_id}.jpg"
-    targets = [(snapshots_dir / f"{event_id}-{index}.jpg", jpeg) for index, jpeg in enumerate(frames)]
-    targets.append((cover, frames[len(frames) // 2]))
+    targets = [(snapshots_dir / f"{event_id}-{index}.jpg", jpeg) for index, jpeg in enumerate(captured.jpegs)]
+    targets.append((cover, captured.thumbnail))
     try:
         for target, jpeg in targets:
             target.write_bytes(jpeg)

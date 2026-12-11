@@ -1,4 +1,4 @@
-import { isIgnored, isRelevant, type CameraEvent } from "@/lib/events";
+import { isIgnored, isRelevant, type CameraEvent, type EventSummary } from "@/lib/events";
 import { formatClock, formatTime } from "@/lib/format";
 
 const WINDOW_MINUTES = 15;
@@ -7,7 +7,7 @@ const MINUTE_MS = 60_000;
 const PERCENT = 100;
 
 type MotionTimelineProps = {
-  readonly events: readonly CameraEvent[];
+  readonly events: readonly EventSummary[];
   readonly now: Date;
 };
 

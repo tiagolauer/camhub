@@ -10,7 +10,7 @@ import { readEnv } from "@/lib/env";
 import { aiSourceOf, fetchEvent, findingsAt, isAnalyzed, type CameraEvent, type FrameFindings } from "@/lib/events";
 import { formatDate, formatPercent, formatTime } from "@/lib/format";
 import { fetchCameraStatus } from "@/lib/media-status";
-import { countFrames, EVENT_ID_PATTERN } from "@/lib/snapshots";
+import { countFrames, EVENT_ID_PATTERN, hasCover } from "@/lib/snapshots";
 
 export const dynamic = "force-dynamic";
 
@@ -23,11 +23,11 @@ type EventPageProps = {
   readonly params: Promise<{ id: string }>;
 };
 
-const frameSources = (event: CameraEvent, frameCount: number): string[] => {
+const frameSources = (event: CameraEvent, frameCount: number, coverExists: boolean): string[] => {
   if (frameCount > 0) {
     return Array.from({ length: frameCount }, (_, index) => `/snapshots/${event.id}?frame=${index}`);
   }
-  return isAnalyzed(event) ? [`/snapshots/${event.id}`] : [];
+  return isAnalyzed(event) && coverExists ? [`/snapshots/${event.id}`] : [];
 };
 
 const frameFindings = (event: CameraEvent, frameCount: number): FrameFindings[] =>
@@ -45,10 +45,12 @@ const EventPage = async ({ params }: EventPageProps) => {
     notFound();
   }
 
-  const [result, camera, frameCount] = await Promise.all([
+  const snapshotsDir = readEnv("SNAPSHOTS_DIR");
+  const [result, camera, frameCount, coverExists] = await Promise.all([
     fetchEvent(readEnv("API_INTERNAL_URL"), id),
     fetchCameraStatus(readEnv("MEDIA_API_URL"), readEnv("CAMERA_PATH")),
-    countFrames(readEnv("SNAPSHOTS_DIR"), id),
+    countFrames(snapshotsDir, id),
+    hasCover(snapshotsDir, id),
   ]);
 
   if (!result.ok) {
@@ -88,7 +90,7 @@ const EventPage = async ({ params }: EventPageProps) => {
         <div className="detail-layout">
           <section className="main-col" aria-label="Quadros do evento">
             <FrameViewer
-              sources={frameSources(event, frameCount)}
+              sources={frameSources(event, frameCount, coverExists)}
               captions={frameCaptions(event.details?.timeline ?? [], event.description)}
               findings={frameFindings(event, frameCount)}
             />
