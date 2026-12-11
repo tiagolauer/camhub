@@ -59,7 +59,12 @@ services:
       MOTION_MIN_AREA: 0.003
       MOTION_CONFIRM_SAMPLES: 2
       COOLDOWN_SECONDS: 10
+      OBJECT_ACTIVE_SECONDS: 3
+      OBJECT_IDLE_INTERVAL_SECONDS: 2
+      OPENCV_THREADS: 2
       ZONES_FILE: /app/zones/cam1.json
+    cpus: ${DETECTOR_CPUS:-2}
+    mem_limit: ${DETECTOR_MEMORY:-768m}
     volumes:
       - ./config/zones:/app/zones:ro
     extra_hosts:
@@ -81,9 +86,15 @@ services:
       PLAYBACK_URL: http://host.docker.internal:9996
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-5-5}
+      ANTHROPIC_EFFORT: ${ANTHROPIC_EFFORT:-}
       SCENE_CONTEXT: ${SCENE_CONTEXT:-Camera de seguranca residencial.}
       SNAPSHOTS_DIR: /snapshots
+      SNAPSHOT_RETENTION_DAYS: ${SNAPSHOT_RETENTION_DAYS:-30}
+      VISION_WORKERS: 2
+      OPENCV_THREADS: 2
       ZONES_FILE: /app/zones/cam1.json
+    cpus: ${VISION_CPUS:-2}
+    mem_limit: ${VISION_MEMORY:-1g}
     volumes:
       - snapshots:/snapshots
       - ./config/zones:/app/zones:ro

@@ -29,3 +29,6 @@ export const countFrames = async (snapshotsDir: string, eventId: string): Promis
   }
   return count;
 };
+
+export const hasCover = (snapshotsDir: string, eventId: string): Promise<boolean> =>
+  fileExists(snapshotPath(snapshotsDir, eventId, null));

@@ -25,6 +25,11 @@ export const listEventsQuery = z.object({
   limit: z.coerce.number().int().positive().max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
 });
 
+export const eventChangesQuery = z.object({
+  cameraId: z.string().min(1).optional(),
+  since: z.coerce.date().optional(),
+});
+
 export const pendingAnalysisQuery = z.object({
   limit: z.coerce.number().int().positive().max(MAX_PENDING_LIMIT).default(DEFAULT_PENDING_LIMIT),
 });
@@ -100,5 +105,6 @@ export const analysisFailureBody = z.object({
 
 export type CreateEventInput = z.infer<typeof createEventBody>;
 export type ListEventsInput = z.infer<typeof listEventsQuery>;
+export type EventChangesInput = z.infer<typeof eventChangesQuery>;
 export type CompleteAnalysisInput = z.infer<typeof completeAnalysisBody>;
 export type SkipAnalysisInput = z.infer<typeof skipAnalysisBody>;

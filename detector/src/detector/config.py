@@ -12,6 +12,9 @@ DEFAULT_COOLDOWN_SECONDS = 10.0
 DEFAULT_OBJECT_MODEL = "/app/models/yolox_tiny.onnx"
 DEFAULT_OBJECT_INPUT_SIZE = 416
 DEFAULT_OBJECT_MIN_SCORE = 0.35
+DEFAULT_OBJECT_ACTIVE_SECONDS = 3.0
+DEFAULT_OBJECT_IDLE_INTERVAL_SECONDS = 2.0
+DEFAULT_OPENCV_THREADS = 2
 REQUIRED_KEYS = ("CAMERA_ID", "STREAM_URL", "API_URL")
 
 
@@ -28,6 +31,9 @@ class DetectorConfig:
     object_model: Path
     object_input_size: int
     object_min_score: float
+    object_active_seconds: float
+    object_idle_interval_seconds: float
+    opencv_threads: int
 
 
 def _read_positive(env: Mapping[str, str], key: str, default: float) -> Result[float, str]:
@@ -56,6 +62,9 @@ def load_config(env: Mapping[str, str] = os.environ) -> Result[DetectorConfig, s
         ("COOLDOWN_SECONDS", DEFAULT_COOLDOWN_SECONDS),
         ("OBJECT_INPUT_SIZE", DEFAULT_OBJECT_INPUT_SIZE),
         ("OBJECT_MIN_SCORE", DEFAULT_OBJECT_MIN_SCORE),
+        ("OBJECT_ACTIVE_SECONDS", DEFAULT_OBJECT_ACTIVE_SECONDS),
+        ("OBJECT_IDLE_INTERVAL_SECONDS", DEFAULT_OBJECT_IDLE_INTERVAL_SECONDS),
+        ("OPENCV_THREADS", DEFAULT_OPENCV_THREADS),
     ):
         parsed = _read_positive(env, key, default)
         if isinstance(parsed, Err):
@@ -79,5 +88,8 @@ def load_config(env: Mapping[str, str] = os.environ) -> Result[DetectorConfig, s
             object_model=object_model,
             object_input_size=int(numbers["OBJECT_INPUT_SIZE"]),
             object_min_score=numbers["OBJECT_MIN_SCORE"],
+            object_active_seconds=numbers["OBJECT_ACTIVE_SECONDS"],
+            object_idle_interval_seconds=numbers["OBJECT_IDLE_INTERVAL_SECONDS"],
+            opencv_threads=int(numbers["OPENCV_THREADS"]),
         )
     )

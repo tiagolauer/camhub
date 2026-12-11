@@ -1,10 +1,10 @@
-import { isAnalyzed, isIgnored, isRelevant, shortModelName, type CameraEvent } from "@/lib/events";
+import { isAnalyzed, isIgnored, isRelevant, shortModelName, type CameraEvent, type EventSummary } from "@/lib/events";
 import { formatTime } from "@/lib/format";
 import type { CameraStatus } from "@/lib/media-status";
 
 type HealthTilesProps = {
   readonly camera: CameraStatus;
-  readonly todayEvents: readonly CameraEvent[];
+  readonly todayEvents: readonly EventSummary[];
   readonly latestAnalyzed: CameraEvent | null;
 };
 

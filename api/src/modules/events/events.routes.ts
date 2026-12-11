@@ -5,6 +5,7 @@ import {
   analysisFailureBody,
   completeAnalysisBody,
   createEventBody,
+  eventChangesQuery,
   eventIdParams,
   listEventsQuery,
   pendingAnalysisQuery,
@@ -30,6 +31,26 @@ export const registerEventsRoutes = (app: FastifyInstance, repository: EventsRep
 
     const result = await repository.list(query.value);
     return result.ok ? reply.send(result.value) : sendError(reply, result.error);
+  });
+
+  app.get("/events/summary", async (request, reply) => {
+    const query = parse(listEventsQuery, request.query);
+    if (!query.ok) {
+      return sendError(reply, query.error);
+    }
+
+    const result = await repository.listSummaries(query.value);
+    return result.ok ? reply.send(result.value) : sendError(reply, result.error);
+  });
+
+  app.get("/events/changes", async (request, reply) => {
+    const query = parse(eventChangesQuery, request.query);
+    if (!query.ok) {
+      return sendError(reply, query.error);
+    }
+
+    const result = await repository.changeToken(query.value);
+    return result.ok ? reply.send({ token: result.value }) : sendError(reply, result.error);
   });
 
   app.get("/events/pending-analysis", async (request, reply) => {
